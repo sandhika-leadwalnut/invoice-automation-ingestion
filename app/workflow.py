@@ -8,7 +8,7 @@ from app.convert import is_supported
 # pipeline now, shared with the Drive inbox. This module's only job is Gmail:
 # find the attachments, claim the message, hand each file over.
 from app.pipeline import (
-    DocumentSource, prepare, process_document, report_received,
+    DocumentSource, prepare_all, process_document, report_received,
 )
 
 logger = logging.getLogger(__name__)
@@ -153,13 +153,15 @@ def process_message(msg_id: str, gmail_service, drive_service):
     # detection hashes those, never the conversion output, because LibreOffice
     # embeds a timestamp and so produces a different PDF every run. Hashing the
     # output would mean the same document never matched itself.
+    #
+    # A zip is opened here too, for the same reason: one attachment can be
+    # several invoices, and prepare_all returns them all so nothing below
+    # this point knows an archive was involved.
     pdf_attachments = []
     for filename, data in candidates:
-        ready = prepare(filename, data)
-        if ready is None:
-            unreadable.append(filename)
-            continue
-        pdf_attachments.append(ready)
+        ready, skipped = prepare_all(filename, data)
+        pdf_attachments.extend(ready)
+        unreadable.extend(skipped)
 
     if not pdf_attachments:
         logger.info(f"No readable invoice attachments in message {msg_id}")

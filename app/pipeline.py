@@ -20,7 +20,9 @@ from typing import Optional
 import requests
 from googleapiclient.http import MediaIoBaseUpload
 
-from app.convert import ConversionError, convert_to_pdf, needs_conversion, pdf_filename_for
+from app.archive import ArchiveError, expand, is_archive
+from app.convert import (ConversionError, convert_to_pdf, is_supported,
+                         needs_conversion, pdf_filename_for)
 from app.drive_folders import move_file_to_vendor_folder
 from app.parsers import parse_unstract_json
 
@@ -75,6 +77,52 @@ def prepare(filename: str, data: bytes):
     except ConversionError as e:
         logger.error("Could not convert %s: %s", filename, e)
         return None
+
+
+def prepare_all(filename: str, data: bytes):
+    """
+    (ready, skipped) - every invoice file this attachment yielded.
+
+    One attachment is usually one invoice, but a zip is many, so both callers
+    go through this rather than prepare() directly and neither has to know
+    which it is holding.
+
+    Each member is hashed on its own original bytes, so an invoice sent loose
+    one month and zipped the next is still recognised as the same document.
+
+    `skipped` names everything that came out of the archive but could not be
+    read - an .xlsx among the PDFs, say. The caller reports those, because a
+    zip that is half-processed in silence is worse than one that is refused.
+    """
+    if not is_archive(filename):
+        ready = prepare(filename, data)
+        return ([ready], []) if ready else ([], [filename])
+
+    try:
+        members, skipped = expand(filename, data)
+    except ArchiveError as e:
+        # The archive itself is unusable, so the invoices inside it are lost
+        # unless somebody is told. Naming the zip is the whole point.
+        logger.error("Could not open %s: %s", filename, e)
+        return [], [filename]
+
+    ready = []
+    for member_name, member_data in members:
+        # The callers gate their own attachments with is_supported(); members
+        # of a zip have had no such check, and prepare() passes an unknown
+        # extension straight through as though it were already a PDF. Without
+        # this, a spreadsheet inside the zip would be sent to Unstract as one.
+        prepared = prepare(member_name, member_data) if is_supported(member_name) else None
+        if prepared is None:
+            # Not a PDF or Word file, or conversion failed. Qualified with the
+            # zip's name so it can be found again.
+            skipped.append(f"{filename} > {member_name}")
+            continue
+        ready.append(prepared)
+
+    if not ready:
+        logger.warning("%s held no readable invoice files", filename)
+    return ready, skipped
 
 
 def report_received(count: int):

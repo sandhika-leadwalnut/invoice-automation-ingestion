@@ -30,10 +30,11 @@ from io import BytesIO
 import requests
 from googleapiclient.http import MediaIoBaseDownload
 
+from app.archive import is_archive
 from app.convert import is_supported
 from app.oauth import get_drive_service
 from app.pipeline import (
-    BACKEND_URL, HTTP_TIMEOUT_SECONDS, DocumentSource, prepare,
+    BACKEND_URL, HTTP_TIMEOUT_SECONDS, DocumentSource, prepare_all,
     process_document, report_received,
 )
 
@@ -142,23 +143,30 @@ def poll_folder(drive_service, folder_id: str, vendor: str = None):
             logger.error("Could not download %s (%s): %s", item["name"], item["id"], e)
             continue
 
-        ready = prepare(item["name"], data)
-        if ready is None:
-            continue
-        prepared.append((item, ready))
+        # A vendor can drop a zip in their folder exactly as they can attach
+        # one, so one Drive file may be several invoices.
+        ready, skipped = prepare_all(item["name"], data)
+        if skipped:
+            logger.warning("Could not read inside %s: %s",
+                           item["name"], ", ".join(skipped))
+        for one in ready:
+            prepared.append((item, one, len(ready) > 1 or is_archive(item["name"])))
 
     # Counted once the files are in hand, so a download that failed is not
     # reported as received.
     report_received(len(prepared))
 
-    for item, (filename, pdf_data, source_sha256) in prepared:
+    for item, (filename, pdf_data, source_sha256), came_from_archive in prepared:
         source = DocumentSource(
             label=f"drive:{folder_id}",
-            drive_file_id=item["id"],
+            # A file lifted out of a zip has no Drive copy of its own - what
+            # is in Drive is the archive. It needs uploading and its own id,
+            # or every invoice in the zip would point at the same file. A
+            # plain PDF IS the Drive copy, and re-uploading it would leave
+            # two files and two ids for one invoice.
+            drive_file_id=None if came_from_archive else item["id"],
             vendor_hint=vendor,
-            # It is already in Drive - this IS the Drive copy. Uploading it
-            # again would leave two files and two ids for one invoice.
-            already_in_drive=True,
+            already_in_drive=not came_from_archive,
         )
         if not process_document(drive_service, filename, pdf_data, source_sha256, source):
             # Left unmarked on purpose, so the next poll tries again. The

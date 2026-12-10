@@ -34,7 +34,14 @@ logger = logging.getLogger(__name__)
 
 # Extensions this module can turn into a PDF. A PDF passes through untouched.
 WORD_EXTENSIONS = (".doc", ".docx", ".rtf", ".odt")
-SUPPORTED_EXTENSIONS = (".pdf",) + WORD_EXTENSIONS
+
+# .zip is accepted but NOT converted here: app.archive opens it and each file
+# inside comes back through is_supported() on its own. It belongs in this
+# tuple only so the Gmail poller stops discarding the attachment before
+# anything has looked inside it.
+ARCHIVE_EXTENSIONS = (".zip",)
+
+SUPPORTED_EXTENSIONS = (".pdf",) + WORD_EXTENSIONS + ARCHIVE_EXTENSIONS
 
 # Long enough for a large document on a loaded box, short enough that a stuck
 # conversion does not hold the poller past its next run.
